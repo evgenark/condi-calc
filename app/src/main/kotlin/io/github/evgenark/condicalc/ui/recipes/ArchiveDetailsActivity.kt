@@ -32,6 +32,7 @@ class ArchiveDetailsActivity : AppCompatActivity() {
             val a = Repo.getArchiveById(archiveId) ?: run { finish(); return@launch }
             archive = a
             title = a.name
+            findViewById<TextView>(R.id.archiveName).text = a.name
             findViewById<TextView>(R.id.archiveDates).text =
                 "Изделие создано: ${df.format(Date(a.createdAt))}\nВ архиве: ${df.format(Date(a.archivedAt))}"
             findViewById<TextView>(R.id.archiveTotal).text = "Итого: %.2f ₽".format(a.totalCost)
@@ -39,13 +40,16 @@ class ArchiveDetailsActivity : AppCompatActivity() {
             if (a.comment.isEmpty()) commentView.visibility = View.GONE
             else commentView.text = a.comment
 
+
             val container = findViewById<LinearLayout>(R.id.archiveItems)
             Repo.getArchiveItems(archiveId).forEach { item ->
-                container.addView(TextView(this@ArchiveDetailsActivity).apply {
-                    text = lineText(item)
-                    textSize = 16f
-                    setPadding(0, 12, 0, 0)
-                })
+                val row = layoutInflater.inflate(R.layout.item_archive_line, container, false)
+                val (left, sub) = lineParts(item)
+                row.findViewById<TextView>(R.id.lineName).text = left
+                row.findViewById<TextView>(R.id.lineCost).text = "%.2f ₽".format(item.cost)
+                val subView = row.findViewById<TextView>(R.id.lineSub)
+                if (sub.isEmpty()) subView.visibility = View.GONE else subView.text = sub
+                container.addView(row)
             }
         }
 
@@ -53,7 +57,7 @@ class ArchiveDetailsActivity : AppCompatActivity() {
         findViewById<View>(R.id.deleteBtn).setOnClickListener { confirmDelete() }
     }
 
-    private fun lineText(item: ArchivedItemEntity): String {
+    private fun lineParts(item: ArchivedItemEntity): Pair<String, String> {
         val amountStr = if (item.amount % 1.0 == 0.0) item.amount.toLong().toString()
         else "%.1f".format(item.amount)
         val measureStr = item.measure.ifEmpty { item.unitLabel }
@@ -63,8 +67,11 @@ class ArchiveDetailsActivity : AppCompatActivity() {
             "л", "мл" -> "мл"
             else -> null
         }
-        val gramsPart = item.grams?.let { g -> gramsUnit?.let { u -> " (≈ ${fmtNum(g)} $u)" } } ?: ""
-        return "%s — %s%s%s — %.2f ₽".format(item.productName, amountStr, unitPart, gramsPart, item.cost)
+        val gramsPart = item.grams?.let { g -> gramsUnit?.let { u -> "≈ ${fmtNum(g)} $u" } } ?: ""
+        val sub = listOf("$amountStr$unitPart", gramsPart)
+            .filter { it.isNotBlank() }
+            .joinToString("  ·  ")
+        return item.productName to sub
     }
 
     private fun fmtNum(v: Double): String {
