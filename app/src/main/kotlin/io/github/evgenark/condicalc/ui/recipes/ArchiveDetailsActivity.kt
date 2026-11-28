@@ -47,8 +47,22 @@ class ArchiveDetailsActivity : AppCompatActivity() {
                 val (left, sub) = lineParts(item)
                 row.findViewById<TextView>(R.id.lineName).text = left
                 row.findViewById<TextView>(R.id.lineCost).text = "%.2f ₽".format(item.cost)
+                row.findViewById<TextView>(R.id.lineDots).apply {
+                    post {
+                        val avail = width - paddingLeft - paddingRight
+                        if (avail > 0) {
+                            val one = paint.measureText(". ")
+                            text = ". ".repeat((avail / one).toInt() + 1)
+                        }
+                    }
+                }
                 val subView = row.findViewById<TextView>(R.id.lineSub)
-                if (sub.isEmpty()) subView.visibility = View.GONE else subView.text = sub
+                if (sub.isEmpty()) {
+                    subView.visibility = View.GONE
+                } else {
+                    subView.text = sub
+                    subView.visibility = View.VISIBLE
+                }
                 container.addView(row)
             }
         }
