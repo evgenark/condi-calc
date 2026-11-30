@@ -92,7 +92,7 @@
                 android:layout_marginTop="20dp"
                 android:paddingStart="16dp"
                 android:paddingEnd="16dp"
-                android:text="Меры для этого продукта (грамм за меру):"
+                android:text="Дополнительные меры (количество в основной единице продукта):"
                 android:textStyle="bold" />
 
             <LinearLayout

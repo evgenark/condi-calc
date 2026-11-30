@@ -34,7 +34,9 @@ class RecipeAdapter(val recipes: MutableList<Recipe>) :
     override fun onBindViewHolder(holder: VH, position: Int) {
         val recipe = recipes[position]
         holder.name.text = recipe.name
-        holder.cost.text = "Итого: %.2f ₽".format(recipe.totalCost)
+        holder.cost.text = recipe.totalCost?.let {
+            "Итого: %.2f ₽".format(it)
+        } ?: "Стоимость не рассчитана"
         holder.date.text = if (recipe.createdAt > 0) dateFormat.format(Date(recipe.createdAt)) else ""
         holder.itemView.setOnClickListener { onClick?.invoke(recipe) }
     }

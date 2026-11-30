@@ -1,6 +1,7 @@
 package io.github.evgenark.condicalc.data
 
 import android.content.Context
+import androidx.room.withTransaction
 import io.github.evgenark.condicalc.data.db.*
 import kotlinx.coroutines.runBlocking
 
@@ -43,14 +44,48 @@ object Repo {
 
     suspend fun saveProduct(product: Product): Long {
         val db = DatabaseProvider.get(ApplicationHolder.context)
-        if (product.name.isEmpty()) {
-            throw IllegalArgumentException("Имя продукта не может быть пустым")
+
+        require(product.name.isNotBlank()) {
+            "Название продукта не может быть пустым"
         }
+        require(product.packAmount.isFinite() && product.packAmount > 0.0) {
+            "Количество в упаковке должно быть больше нуля"
+        }
+        require(product.packPrice.isFinite() && product.packPrice >= 0.0) {
+            "Стоимость упаковки не может быть отрицательной"
+        }
+        require(product.unit in setOf(
+            MeasureUnit.KG,
+            MeasureUnit.G,
+            MeasureUnit.L,
+            MeasureUnit.ML,
+            MeasureUnit.PCS
+        )) {
+            "Недопустимая основная единица продукта"
+        }
+
         return db.productDao().insert(modelToEntity(product))
     }
 
     suspend fun updateProduct(product: Product) {
         val db = DatabaseProvider.get(ApplicationHolder.context)
+        val existing = db.productDao().getById(product.id)
+            ?: throw IllegalArgumentException("Продукт не найден")
+
+        require(existing.unit == product.unit.name) {
+            "Основную единицу продукта менять нельзя"
+        }
+
+        require(product.name.isNotBlank()) {
+            "Название продукта не может быть пустым"
+        }
+        require(product.packAmount.isFinite() && product.packAmount > 0.0) {
+            "Количество в упаковке должно быть больше нуля"
+        }
+        require(product.packPrice.isFinite() && product.packPrice >= 0.0) {
+            "Стоимость упаковки не может быть отрицательной"
+        }
+
         db.productDao().update(modelToEntity(product))
     }
 
@@ -72,18 +107,21 @@ object Repo {
         val db = DatabaseProvider.get(ApplicationHolder.context)
         if (db.conversionDao().getAll().isNotEmpty()) return
 
-        val defaults = listOf(
-            "грамм" to 1.0,
-            "килограмм" to 1000.0,
-            "литр" to 1000.0,
-            "миллилитр" to 1.0,
-            "стакан" to 250.0,
-            "столовая ложка" to 18.0,
-            "чайная ложка" to 5.0,
-            "штук." to 1.0
+        val names = listOf(
+            "грамм",
+            "килограмм",
+            "литр",
+            "миллилитр",
+            "стакан",
+            "столовая ложка",
+            "чайная ложка",
+            "штук."
         )
-        defaults.forEach { (name, grams) ->
-            db.conversionDao().insert(UnitConversionEntity(name = name, grams = grams))
+
+        names.forEach { name ->
+            db.conversionDao().insert(
+                UnitConversionEntity(name = name, grams = 1.0)
+            )
         }
     }
 
@@ -131,31 +169,87 @@ object Repo {
         if (items.isEmpty()) return emptyList()
 
         val productsById = db.productDao().getAll().associateBy { it.id }
-        val convByName = db.conversionDao().getAll().associateBy { it.name.lowercase() }
+        val conversions = db.conversionDao().getAll()
+        val convByName = conversions.associateBy { it.name.trim().lowercase() }
+
         val refsByPair = db.refDao().getAll()
             .associate { (it.productId to it.conversionId) to it.quantity }
 
         return items.mapNotNull { item ->
             val entity = productsById[item.productId] ?: return@mapNotNull null
             val product = entityToModel(entity)
-            val ing = Ingredient(product = product, amount = item.amount, measure = item.measure)
+
+            val ingredient = Ingredient(
+                product = product,
+                amount = item.amount,
+                measure = item.measure
+            )
 
             if (item.measure.isEmpty()) {
-                ing.grams = when (product.unit) {
-                    MeasureUnit.G  -> item.amount
-                    MeasureUnit.KG -> item.amount * 1000
+                ingredient.grams = when (product.unit) {
+                    MeasureUnit.G,
+                    MeasureUnit.KG -> item.amount * if (product.unit == MeasureUnit.KG) 1000.0 else 1.0
+
+                    MeasureUnit.L,
+                    MeasureUnit.ML -> item.amount * if (product.unit == MeasureUnit.L) 1000.0 else 1.0
+
+                    MeasureUnit.PCS -> item.amount
+
                     else -> null
                 }
             } else {
-                convByName[item.measure.lowercase()]?.let { conv ->
-                    val perMeasure = refsByPair[item.productId to conv.id] ?: conv.grams
-                    ing.grams = when (product.unit) {
-                        MeasureUnit.G, MeasureUnit.KG, MeasureUnit.L, MeasureUnit.ML -> item.amount * perMeasure
-                        else -> null   // штучные и прочие — цена только в единицах продукта
+                val measureName = item.measure.trim().lowercase()
+
+                // Автоматическая пара для массы.
+                val automaticMass = when {
+                    product.unit == MeasureUnit.KG &&
+                        measureName in setOf("г", "грамм", "грамма", "граммов") ->
+                        item.amount
+
+                    product.unit == MeasureUnit.G &&
+                        measureName in setOf("кг", "килограмм", "килограмма", "килограммов") ->
+                        item.amount * 1000.0
+
+                    else -> null
+                }
+
+                // Автоматическая пара для объёма.
+                val automaticVolume = when {
+                    product.unit == MeasureUnit.L &&
+                        measureName in setOf("мл", "миллилитр", "миллилитра", "миллилитров") ->
+                        item.amount
+
+                    product.unit == MeasureUnit.ML &&
+                        measureName in setOf("л", "литр", "литра", "литров") ->
+                        item.amount * 1000.0
+
+                    else -> null
+                }
+
+                val isAutomaticMeasure = measureName in setOf(
+                    "г", "грамм", "грамма", "граммов",
+                    "кг", "килограмм", "килограмма", "килограммов",
+                    "л", "литр", "литра", "литров",
+                    "мл", "миллилитр", "миллилитра", "миллилитров"
+                )
+
+                ingredient.grams = when {
+                    automaticMass != null -> automaticMass
+                    automaticVolume != null -> automaticVolume
+                    isAutomaticMeasure -> null
+
+                    else -> {
+                        val conversion = convByName[measureName]
+                        val quantityPerMeasure = conversion?.let {
+                            refsByPair[item.productId to it.id]
+                        }
+
+                        quantityPerMeasure?.let { it * item.amount }
                     }
                 }
             }
-            ing
+
+            ingredient
         }
     }
 
@@ -194,32 +288,48 @@ object Repo {
 
     suspend fun archiveRecipe(recipeId: Long, comment: String): Long? {
         val db = DatabaseProvider.get(ApplicationHolder.context)
-        val recipe = db.recipeDao().getById(recipeId) ?: return null
-        val ingredients = getRecipeIngredients(recipeId)
 
-        val archiveId = db.archiveDao().insert(
-            ArchivedRecipeEntity(
-                name = recipe.name,
-                comment = comment.trim(),
-                createdAt = recipe.createdAt,
-                archivedAt = System.currentTimeMillis(),
-                totalCost = ingredients.sumOf { it.cost }
-            )
-        )
-        db.archiveDao().insertAll(
-            ingredients.map { ing ->
-                ArchivedItemEntity(
-                    archiveId = archiveId,
-                    productName = ing.product.name,
-                    amount = ing.amount,
-                    measure = ing.measure,
-                    unitLabel = ing.product.unit.label,
-                    grams = ing.grams,
-                    cost = ing.cost
+        return db.withTransaction {
+            val recipe = db.recipeDao().getById(recipeId)
+                ?: return@withTransaction null
+
+            val ingredients = getRecipeIngredients(recipeId)
+            if (ingredients.isEmpty()) return@withTransaction null
+
+            val costs = ingredients.map { it.cost }
+
+            // Не создаём архив, если стоимость хотя бы одной строки неизвестна.
+            if (costs.any { it == null }) return@withTransaction null
+
+            val knownCosts = costs.map { it!! }
+            val totalCost = knownCosts.sum()
+
+            val archiveId = db.archiveDao().insert(
+                ArchivedRecipeEntity(
+                    name = recipe.name,
+                    comment = comment.trim(),
+                    createdAt = recipe.createdAt,
+                    archivedAt = System.currentTimeMillis(),
+                    totalCost = totalCost
                 )
-            }
-        )
-        return archiveId
+            )
+
+            db.archiveDao().insertAll(
+                ingredients.mapIndexed { index, ing ->
+                    ArchivedItemEntity(
+                        archiveId = archiveId,
+                        productName = ing.product.name,
+                        amount = ing.amount,
+                        measure = ing.measure,
+                        unitLabel = ing.product.unit.label,
+                        grams = ing.grams,
+                        cost = knownCosts[index]
+                    )
+                }
+            )
+
+            archiveId
+        }
     }
 
     suspend fun getAllArchives(): List<ArchivedRecipeEntity> {
@@ -277,14 +387,48 @@ object Repo {
         return db.refDao().getAll()
     }
 
-    suspend fun getRecipeTotal(recipeId: Long): Double =
-        getRecipeIngredients(recipeId).sumOf { it.cost }
+    suspend fun getRecipeTotal(recipeId: Long): Double? {
+        val ingredients = getRecipeIngredients(recipeId)
+        if (ingredients.any { it.cost == null }) return null
+        return ingredients.sumOf { it.cost!! }
+    }
 
     // --- Конвертации ---
 
     suspend fun getAllConversions(): List<UnitConversionEntity> {
         val db = DatabaseProvider.get(ApplicationHolder.context)
         return db.conversionDao().getAll()
+    }
+    
+    suspend fun getOrCreateConversion(name: String): UnitConversionEntity {
+        val db = DatabaseProvider.get(ApplicationHolder.context)
+        val cleanName = name.trim()
+
+        require(cleanName.isNotBlank()) {
+            "Название меры не может быть пустым"
+        }
+
+        return db.withTransaction {
+            val existing = db.conversionDao().getAll()
+                .firstOrNull { it.name.equals(cleanName, ignoreCase = true) }
+
+            if (existing != null) {
+                existing
+            } else {
+                val id = db.conversionDao().insert(
+                    UnitConversionEntity(
+                        name = cleanName,
+                        grams = 1.0
+                    )
+                )
+
+                UnitConversionEntity(
+                    id = id,
+                    name = cleanName,
+                    grams = 1.0
+                )
+            }
+        }
     }
 
     suspend fun saveConversion(name: String, grams: Double): Long {
@@ -310,11 +454,36 @@ object Repo {
 
     suspend fun saveProductRefs(productId: Long, values: Map<Long, Double>) {
         val db = DatabaseProvider.get(ApplicationHolder.context)
-        db.refDao().deleteByProduct(productId)
-        if (values.isNotEmpty()) {
-            db.refDao().insertAll(values.map { (convId, grams) ->
-                UnitConversionRefEntity(conversionId = convId, productId = productId, quantity = grams)
-            })
+
+        require(db.productDao().getById(productId) != null) {
+            "Продукт не найден"
+        }
+
+        require(values.values.all { it.isFinite() && it > 0.0 }) {
+            "Значения дополнительных мер должны быть больше нуля"
+        }
+
+        db.withTransaction {
+            val conversions = db.conversionDao().getAll()
+                .associateBy { it.id }
+
+            require(values.keys.all { it in conversions }) {
+                "Одна из дополнительных мер больше не существует"
+            }
+
+            db.refDao().deleteByProduct(productId)
+
+            if (values.isNotEmpty()) {
+                db.refDao().insertAll(
+                    values.map { (conversionId, quantity) ->
+                        UnitConversionRefEntity(
+                            conversionId = conversionId,
+                            productId = productId,
+                            quantity = quantity
+                        )
+                    }
+                )
+            }
         }
     }
 

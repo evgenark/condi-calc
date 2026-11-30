@@ -102,65 +102,138 @@ class AddRecipeActivity : AppCompatActivity() {
         popup.show()
     }
 
-    private fun collectItems(): List<Triple<Long, Double, String>> = rows.mapNotNull { row ->
-        val amount = row.amountText.replace(',', '.').toDoubleOrNull()
-        if (row.productId > 0 && amount != null && amount > 0)
-            Triple(row.productId, amount, row.measure)
-        else null
+    private fun collectItems(): List<Triple<Long, Double, String>>? {
+        val result = mutableListOf<Triple<Long, Double, String>>()
+
+        for ((index, row) in rows.withIndex()) {
+            val amountText = row.amountText.trim()
+            val hasProduct = row.productId > 0
+            val hasAmount = amountText.isNotEmpty()
+
+            // Полностью пустая строка — пользователь мог открыть добавление
+            // ингредиента и отменить его.
+            if (!hasProduct && !hasAmount && row.missingName == null) {
+                continue
+            }
+
+            // Продукт из архива не найден.
+            if (row.missingName != null) {
+                Toast.makeText(
+                    this,
+                    "Строка ${index + 1}: продукт «${row.missingName}» не найден. Выберите продукт или удалите строку.",
+                    Toast.LENGTH_LONG
+                ).show()
+                return null
+            }
+
+            if (!hasProduct) {
+                Toast.makeText(
+                    this,
+                    "Строка ${index + 1}: выберите продукт",
+                    Toast.LENGTH_LONG
+                ).show()
+                return null
+            }
+
+            val amount = amountText.replace(',', '.').toDoubleOrNull()
+
+            if (amount == null || !amount.isFinite() || amount <= 0.0) {
+                Toast.makeText(
+                    this,
+                    "Строка ${index + 1}: введите корректное количество больше нуля",
+                    Toast.LENGTH_LONG
+                ).show()
+                return null
+            }
+
+            result.add(Triple(row.productId, amount, row.measure))
+        }
+
+            if (result.isEmpty()) {
+            Toast.makeText(
+                this,
+                "Добавьте хотя бы один ингредиент",
+                Toast.LENGTH_SHORT
+            ).show()
+            return null
+        }
+
+        return result
     }
 
     private fun saveAsCopy() {
         val name = findViewById<EditText>(R.id.recipeNameInput).text.toString().trim()
+
         if (name.isEmpty()) {
             Toast.makeText(this, "Введите название рецепта", Toast.LENGTH_SHORT).show()
             return
         }
-        val items = collectItems()
-        if (items.isEmpty()) {
-            Toast.makeText(this, "Заполните хотя бы одну строку: продукт и количество", Toast.LENGTH_SHORT).show()
-            return
-        }
+
+        val items = collectItems() ?: return
+
         lifecycleScope.launch {
             Repo.saveRecipe("$name (копия)", items, 0)
-            Toast.makeText(this@AddRecipeActivity, "Копия создана", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                this@AddRecipeActivity,
+                "Копия создана",
+                Toast.LENGTH_SHORT
+            ).show()
             finish()
         }
     }
 
     private fun showArchiveDialog() {
         if (editRecipeId == 0L) {
-            Toast.makeText(this, "Сначала сохраните изделие (меню → Сохранить)", Toast.LENGTH_LONG).show()
+            Toast.makeText(
+                this,
+                "Сначала сохраните изделие (меню → Сохранить)",
+                Toast.LENGTH_LONG
+            ).show()
             return
         }
-        val unbound = rows.count { r ->
-            val amount = r.amountText.replace(',', '.').toDoubleOrNull() ?: 0.0
-            productOf(r) != null && amount > 0 && costFor(r) == null
-        }
+
         val container = android.widget.LinearLayout(this).apply {
             orientation = android.widget.LinearLayout.VERTICAL
             setPadding(48, 8, 48, 0)
         }
+
         val commentInput = EditText(this).apply {
             hint = "Комментарий (необязательно)"
             inputType = android.text.InputType.TYPE_CLASS_TEXT
             setSingleLine(true)
             imeOptions = EditorInfo.IME_ACTION_DONE
         }
-        container.addView(commentInput)
 
-        val message = buildString {
-            append("В снимок попадут цены на текущий момент. Живое изделие останется без изменений.")
-            if (unbound > 0) append("\n\nВнимание: в $unbound строк(ах) не хватает привязок — они сохранятся с нулевой стоимостью.")
-        }
+        container.addView(commentInput)
 
         com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
             .setTitle("Сохранить в архив?")
-            .setMessage(message)
+            .setMessage(
+                "В снимок попадут цены на текущий момент. " +
+                    "Живое изделие останется без изменений. " +
+                    "Архивирование невозможно, если стоимость хотя бы одного ингредиента не рассчитана."
+            )
             .setView(container)
             .setPositiveButton("Архивировать") { _, _ ->
                 lifecycleScope.launch {
-                    Repo.archiveRecipe(editRecipeId, commentInput.text.toString())
-                    Toast.makeText(this@AddRecipeActivity, "Снимок сохранён в архиве", Toast.LENGTH_SHORT).show()
+                    val archiveId = Repo.archiveRecipe(
+                        editRecipeId,
+                        commentInput.text.toString()
+                    )
+
+                    if (archiveId != null) {
+                        Toast.makeText(
+                            this@AddRecipeActivity,
+                            "Снимок сохранён в архиве",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } else {
+                        Toast.makeText(
+                            this@AddRecipeActivity,
+                            "Архив не создан: проверьте привязки мер и стоимость ингредиентов",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                 }
             }
             .setNegativeButton("Отмена", null)
@@ -247,11 +320,31 @@ class AddRecipeActivity : AppCompatActivity() {
 
     private fun refresh() {
         var total = 0.0
+        var hasUnknownCost = false
+
         for (row in rows) {
             row.costLabel = costLabelFor(row)
-            total += costFor(row) ?: 0.0
+
+            val hasContent = row.productId > 0 ||
+                row.amountText.isNotBlank() ||
+                row.missingName != null
+
+            if (!hasContent) continue
+
+            val cost = costFor(row)
+            if (cost == null) {
+                hasUnknownCost = true
+            } else {
+                total += cost
+            }
         }
-        totalText.text = "Итого: %.2f ₽".format(total)
+
+        totalText.text = if (hasUnknownCost) {
+            "Итого: стоимость не рассчитана"
+        } else {
+            "Итого: %.2f ₽".format(total)
+        }
+
         emptyHint.isVisible = rows.isEmpty()
         adapter?.notifyDataSetChanged()
     }
@@ -293,16 +386,30 @@ class AddRecipeActivity : AppCompatActivity() {
         v.setOnClickListener { hideKeyboard() }
         v.findViewById<View>(R.id.sheetContent).setOnClickListener { hideKeyboard() }
         dialog.window?.apply {
-            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            setLayout(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
             setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
             setBackgroundDrawableResource(android.R.color.transparent)
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 setDecorFitsSystemWindows(false)
+
                 decorView.setOnApplyWindowInsetsListener { view, insets ->
                     val bars = insets.getInsets(
-                        WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+                        WindowInsets.Type.systemBars() or
+                            WindowInsets.Type.displayCutout()
                     )
-                    view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                    val ime = insets.getInsets(WindowInsets.Type.ime())
+
+                    view.setPadding(
+                        bars.left,
+                        bars.top,
+                        bars.right,
+                        maxOf(bars.bottom, ime.bottom)
+                    )
+
                     insets
                 }
             }
@@ -336,6 +443,7 @@ class AddRecipeActivity : AppCompatActivity() {
             val product = productAdapter.shown.getOrNull(pos) ?: return@setOnItemClickListener
             if (row.productId == product.id) return@setOnItemClickListener
             row.productId = product.id
+            row.missingName = null
             if (measureOptionsFor(row).none { it.value == row.measure && it.enabled }) {
                 row.measure = ""
             }
@@ -379,21 +487,18 @@ class AddRecipeActivity : AppCompatActivity() {
 
     private fun save() {
         val name = findViewById<EditText>(R.id.recipeNameInput).text.toString().trim()
+
         if (name.isEmpty()) {
             Toast.makeText(this, "Введите название рецепта", Toast.LENGTH_SHORT).show()
             return
         }
+
         if (products.isEmpty()) {
             Toast.makeText(this, "Сначала добавьте продукты", Toast.LENGTH_SHORT).show()
             return
         }
-        
-        val items = collectItems()
-        
-        if (items.isEmpty()) {
-            Toast.makeText(this, "Заполните хотя бы одну строку: продукт и количество", Toast.LENGTH_SHORT).show()
-            return
-        }
+
+        val items = collectItems() ?: return
 
         lifecycleScope.launch {
             Repo.saveRecipe(name, items, editRecipeId)
