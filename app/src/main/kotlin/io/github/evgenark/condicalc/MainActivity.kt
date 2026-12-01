@@ -8,7 +8,6 @@ import androidx.fragment.app.Fragment
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import io.github.evgenark.condicalc.ui.products.ProductsFragment
 import io.github.evgenark.condicalc.ui.recipes.RecipesFragment
-import io.github.evgenark.condicalc.ui.settings.SettingsFragment
 
 class MainActivity : AppCompatActivity() {
 
@@ -29,9 +28,8 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<BottomNavigationView>(R.id.bottomNav).setOnItemSelectedListener { item ->
             when (item.itemId) {
-                R.id.nav_recipes  -> replace(RecipesFragment())
+                R.id.nav_recipes -> replace(RecipesFragment())
                 R.id.nav_products -> replace(ProductsFragment())
-                R.id.nav_settings -> replace(SettingsFragment())
             }
             true
         }

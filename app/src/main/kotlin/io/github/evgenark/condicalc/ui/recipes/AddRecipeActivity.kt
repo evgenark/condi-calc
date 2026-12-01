@@ -49,7 +49,6 @@ class AddRecipeActivity : AppCompatActivity() {
     private val conversions = mutableListOf<io.github.evgenark.condicalc.data.db.UnitConversionEntity>()
     private val rows = mutableListOf<Row>()
     private var adapter: IngredientAdapter? = null
-    private var convByName: Map<String, io.github.evgenark.condicalc.data.db.UnitConversionEntity> = emptyMap()
     private var refsByPair: Map<Pair<Long, Long>, Double> = emptyMap()
     private lateinit var totalText: TextView
     private lateinit var emptyHint: TextView
@@ -277,7 +276,6 @@ class AddRecipeActivity : AppCompatActivity() {
 
         conversions.clear()
         conversions.addAll(Repo.getAllConversions())
-        convByName = conversions.associateBy { it.name.lowercase() }
 
         refsByPair = Repo.getAllRefs().associate { (it.productId to it.conversionId) to it.quantity }
 
@@ -521,10 +519,10 @@ class AddRecipeActivity : AppCompatActivity() {
 
     private fun productOf(row: Row): Product? = products.firstOrNull { it.id == row.productId }
 
-
     private fun measureOptionsFor(row: Row): List<MeasureOption> {
-        val product = productOf(row) ?: return listOf(MeasureOption("—", ""))
-        val piece = isPiece(product)
+        val product = productOf(row)
+            ?: return listOf(MeasureOption("—", ""))
+
         val ownName = when (product.unit) {
             MeasureUnit.G -> "грамм"
             MeasureUnit.KG -> "килограмм"
@@ -532,34 +530,122 @@ class AddRecipeActivity : AppCompatActivity() {
             MeasureUnit.ML -> "миллилитр"
             else -> "штук."
         }
-        val options = mutableListOf(MeasureOption(ownName, ""))
+
+        val options = mutableListOf(
+            MeasureOption(ownName, "")
+        )
+
+        // Парная единица доступна автоматически.
+        val pairedName = when (product.unit) {
+            MeasureUnit.KG -> "грамм"
+            MeasureUnit.G -> "килограмм"
+            MeasureUnit.L -> "миллилитр"
+            MeasureUnit.ML -> "литр"
+            else -> null
+        }
+
+        if (pairedName != null) {
+            options.add(MeasureOption(pairedName, pairedName))
+        }
+
+        val standardNames = setOf(
+            "стакан",
+            "столовая ложка",
+            "чайная ложка"
+        )
+
         conversions.forEach { conv ->
-            if (conv.name.equals(ownName, ignoreCase = true)) return@forEach
-            if (!piece || refsByPair.containsKey(product.id to conv.id)) {
-                options.add(MeasureOption(conv.name, conv.name))
+            val name = conv.name.trim()
+            val normalizedName = name.lowercase()
+
+            // Основные и парные единицы уже обработаны отдельно.
+            if (normalizedName in setOf(
+                    "г", "грамм", "грамма", "граммов",
+                    "кг", "килограмм", "килограмма", "килограммов",
+                    "л", "литр", "литра", "литров",
+                    "мл", "миллилитр", "миллилитра", "миллилитров",
+                    "шт", "штук", "штук."
+                )
+            ) return@forEach
+
+            val isStandard = normalizedName in standardNames
+            val belongsToProduct = conv.ownerProductId == product.id
+            val isGlobalStandard = isStandard && conv.ownerProductId == null
+
+            // Пользовательские меры доступны только владельцу.
+            if (!belongsToProduct && !isGlobalStandard) {
+                return@forEach
             }
+
+            // Дополнительная мера доступна только при наличии привязки.
+            if (!refsByPair.containsKey(product.id to conv.id)) {
+                return@forEach
+            }
+
+            options.add(MeasureOption(name, name))
         }
-        if (piece && options.size == 1) {
-            options.add(MeasureOption("Добавить привязку в настройках", "", enabled = false))
-        }
+
         return options
     }
 
     private fun costFor(row: Row): Double? {
         val product = productOf(row) ?: return null
-        val amount = row.amountText.replace(',', '.').toDoubleOrNull() ?: return null
-        if (amount <= 0) return null
+        val amount = row.amountText.replace(',', '.').toDoubleOrNull()
+            ?: return null
 
-        val ing = Ingredient(product = product, amount = amount, measure = row.measure)
+        if (!amount.isFinite() || amount <= 0.0) return null
+
+        val ing = Ingredient(
+            product = product,
+            amount = amount,
+            measure = row.measure
+        )
+
         if (row.measure.isNotEmpty()) {
-            val conv = convByName[row.measure.lowercase()] ?: return null
-            val perMeasure = refsByPair[row.productId to conv.id]
-            ing.grams = when {
-                perMeasure != null -> amount * perMeasure
-                !isPiece(product) -> amount * conv.grams
+            val measureName = row.measure.trim()
+
+            // Автоматическая конвертация парных основных единиц.
+            val pairedFactor = when {
+                product.unit == MeasureUnit.KG &&
+                    measureName.equals("грамм", ignoreCase = true) -> 1.0
+
+                product.unit == MeasureUnit.G &&
+                    measureName.equals("килограмм", ignoreCase = true) -> 1000.0
+
+                product.unit == MeasureUnit.L &&
+                    measureName.equals("миллилитр", ignoreCase = true) -> 1.0
+
+                product.unit == MeasureUnit.ML &&
+                    measureName.equals("литр", ignoreCase = true) -> 1000.0
+
                 else -> null
             }
+
+            if (pairedFactor != null) {
+                ing.grams = amount * pairedFactor
+            } else {
+                // Сначала ищем меру, принадлежащую продукту.
+                // Если её нет, ищем общую стандартную меру.
+                val conversion = conversions.firstOrNull {
+                    it.name.equals(measureName, ignoreCase = true) &&
+                        it.ownerProductId == product.id
+                } ?: conversions.firstOrNull {
+                    it.name.equals(measureName, ignoreCase = true) &&
+                        it.ownerProductId == null &&
+                        measureName.lowercase() in setOf(
+                            "стакан",
+                            "столовая ложка",
+                            "чайная ложка"
+                        )
+                } ?: return null
+
+                val perMeasure = refsByPair[product.id to conversion.id]
+                    ?: return null
+
+                ing.grams = amount * perMeasure
+            }
         }
+
         return ing.cost
     }
 

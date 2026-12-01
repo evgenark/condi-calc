@@ -15,7 +15,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ArchivedRecipeEntity::class,
         ArchivedItemEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -71,5 +71,50 @@ val MIGRATION_4_5 = object : Migration(4, 5) {
                 "ON UPDATE NO ACTION ON DELETE CASCADE)"
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS index_archived_items_archiveId ON archived_items(archiveId)")
+    }
+}
+
+val MIGRATION_5_6 = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            """
+            ALTER TABLE unit_conversions
+            ADD COLUMN ownerProductId INTEGER
+            REFERENCES products(id) ON DELETE CASCADE
+            """.trimIndent()
+        )
+
+        db.execSQL(
+            """
+            CREATE INDEX index_unit_conversions_ownerProductId
+            ON unit_conversions(ownerProductId)
+            """.trimIndent()
+        )
+
+        db.execSQL(
+            """
+            UPDATE unit_conversions
+            SET ownerProductId = (
+                SELECT MIN(productId)
+                FROM unit_conversion_refs
+                WHERE conversionId = unit_conversions.id
+            )
+            WHERE lower(trim(name)) NOT IN (
+                'грамм',
+                'килограмм',
+                'литр',
+                'миллилитр',
+                'штук.',
+                'стакан',
+                'столовая ложка',
+                'чайная ложка'
+            )
+            AND (
+                SELECT COUNT(DISTINCT productId)
+                FROM unit_conversion_refs
+                WHERE conversionId = unit_conversions.id
+            ) = 1
+            """.trimIndent()
+        )
     }
 }

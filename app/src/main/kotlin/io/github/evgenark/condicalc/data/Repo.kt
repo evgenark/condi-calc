@@ -91,8 +91,11 @@ object Repo {
 
     suspend fun deleteProduct(id: Long) {
         val db = DatabaseProvider.get(ApplicationHolder.context)
-        db.refDao().deleteByProduct(id)   // чистим привязки мер, иначе останутся сироты
-        db.productDao().deleteById(id)
+
+        db.withTransaction {
+            db.refDao().deleteByProduct(id)
+            db.productDao().deleteById(id)
+        }
     }
 
     suspend fun isProductUsed(productId: Long): Boolean {
@@ -170,7 +173,6 @@ object Repo {
 
         val productsById = db.productDao().getAll().associateBy { it.id }
         val conversions = db.conversionDao().getAll()
-        val convByName = conversions.associateBy { it.name.trim().lowercase() }
 
         val refsByPair = db.refDao().getAll()
             .associate { (it.productId to it.conversionId) to it.quantity }
@@ -188,45 +190,48 @@ object Repo {
             if (item.measure.isEmpty()) {
                 ingredient.grams = when (product.unit) {
                     MeasureUnit.G,
-                    MeasureUnit.KG -> item.amount * if (product.unit == MeasureUnit.KG) 1000.0 else 1.0
+                    MeasureUnit.KG ->
+                        item.amount * if (product.unit == MeasureUnit.KG) 1000.0 else 1.0
 
                     MeasureUnit.L,
-                    MeasureUnit.ML -> item.amount * if (product.unit == MeasureUnit.L) 1000.0 else 1.0
+                    MeasureUnit.ML ->
+                        item.amount * if (product.unit == MeasureUnit.L) 1000.0 else 1.0
 
                     MeasureUnit.PCS -> item.amount
-
                     else -> null
                 }
             } else {
-                val measureName = item.measure.trim().lowercase()
+                val measureName = item.measure.trim()
 
-                // Автоматическая пара для массы.
                 val automaticMass = when {
                     product.unit == MeasureUnit.KG &&
-                        measureName in setOf("г", "грамм", "грамма", "граммов") ->
-                        item.amount
+                        measureName.lowercase() in setOf(
+                            "г", "грамм", "грамма", "граммов"
+                        ) -> item.amount
 
                     product.unit == MeasureUnit.G &&
-                        measureName in setOf("кг", "килограмм", "килограмма", "килограммов") ->
-                        item.amount * 1000.0
+                        measureName.lowercase() in setOf(
+                            "кг", "килограмм", "килограмма", "килограммов"
+                        ) -> item.amount * 1000.0
 
                     else -> null
                 }
 
-                // Автоматическая пара для объёма.
                 val automaticVolume = when {
                     product.unit == MeasureUnit.L &&
-                        measureName in setOf("мл", "миллилитр", "миллилитра", "миллилитров") ->
-                        item.amount
+                        measureName.lowercase() in setOf(
+                            "мл", "миллилитр", "миллилитра", "миллилитров"
+                        ) -> item.amount
 
                     product.unit == MeasureUnit.ML &&
-                        measureName in setOf("л", "литр", "литра", "литров") ->
-                        item.amount * 1000.0
+                        measureName.lowercase() in setOf(
+                            "л", "литр", "литра", "литров"
+                        ) -> item.amount * 1000.0
 
                     else -> null
                 }
 
-                val isAutomaticMeasure = measureName in setOf(
+                val automaticNames = setOf(
                     "г", "грамм", "грамма", "граммов",
                     "кг", "килограмм", "килограмма", "килограммов",
                     "л", "литр", "литра", "литров",
@@ -236,15 +241,22 @@ object Repo {
                 ingredient.grams = when {
                     automaticMass != null -> automaticMass
                     automaticVolume != null -> automaticVolume
-                    isAutomaticMeasure -> null
+                    measureName.lowercase() in automaticNames -> null
 
                     else -> {
-                        val conversion = convByName[measureName]
-                        val quantityPerMeasure = conversion?.let {
-                            refsByPair[item.productId to it.id]
+                        val conversion = conversions.firstOrNull {
+                            it.name.equals(measureName, ignoreCase = true) &&
+                                it.ownerProductId == product.id
+                        } ?: conversions.firstOrNull {
+                            it.name.equals(measureName, ignoreCase = true) &&
+                                it.ownerProductId == null
                         }
 
-                        quantityPerMeasure?.let { it * item.amount }
+                                                val quantity = conversion?.let {
+                                                    refsByPair[product.id to it.id]
+                                                }
+
+                                                quantity?.let { it * item.amount }
                     }
                 }
             }
@@ -400,7 +412,10 @@ object Repo {
         return db.conversionDao().getAll()
     }
     
-    suspend fun getOrCreateConversion(name: String): UnitConversionEntity {
+    suspend fun getOrCreateConversion(
+        name: String,
+        productId: Long
+    ): UnitConversionEntity {
         val db = DatabaseProvider.get(ApplicationHolder.context)
         val cleanName = name.trim()
 
@@ -408,25 +423,39 @@ object Repo {
             "Название меры не может быть пустым"
         }
 
+        val defaultNames = setOf(
+            "стакан",
+            "столовая ложка",
+            "чайная ложка"
+        )
+
         return db.withTransaction {
-            val existing = db.conversionDao().getAll()
-                .firstOrNull { it.name.equals(cleanName, ignoreCase = true) }
+            require(db.productDao().getById(productId) != null) {
+                "Продукт не найден"
+            }
+
+            val isDefault = cleanName.lowercase() in defaultNames
+
+            val existing = db.conversionDao().getAll().firstOrNull {
+                it.name.equals(cleanName, ignoreCase = true) &&
+                    if (isDefault) {
+                        it.ownerProductId == null
+                    } else {
+                        it.ownerProductId == productId
+                    }
+            }
 
             if (existing != null) {
                 existing
             } else {
-                val id = db.conversionDao().insert(
-                    UnitConversionEntity(
-                        name = cleanName,
-                        grams = 1.0
-                    )
+                val conversion = UnitConversionEntity(
+                    name = cleanName,
+                    grams = 1.0,
+                    ownerProductId = if (isDefault) null else productId
                 )
 
-                UnitConversionEntity(
-                    id = id,
-                    name = cleanName,
-                    grams = 1.0
-                )
+                val id = db.conversionDao().insert(conversion)
+                conversion.copy(id = id)
             }
         }
     }
@@ -443,8 +472,24 @@ object Repo {
 
     suspend fun deleteConversion(conversion: UnitConversionEntity) {
         val db = DatabaseProvider.get(ApplicationHolder.context)
-        db.refDao().deleteByConversion(conversion.id) // чистим привязки продуктов
-        db.conversionDao().delete(conversion)
+
+        val protectedNames = setOf(
+            "стакан",
+            "столовая ложка",
+            "чайная ложка"
+        )
+
+        require(
+            conversion.ownerProductId != null ||
+                conversion.name.trim().lowercase() !in protectedNames
+        ) {
+            "Стандартную меру удалять нельзя"
+        }
+
+        db.withTransaction {
+            db.refDao().deleteByConversion(conversion.id)
+            db.conversionDao().delete(conversion)
+        }
     }
 
     suspend fun getRefsForProduct(productId: Long): List<UnitConversionRefEntity> {
@@ -467,8 +512,13 @@ object Repo {
             val conversions = db.conversionDao().getAll()
                 .associateBy { it.id }
 
-            require(values.keys.all { it in conversions }) {
-                "Одна из дополнительных мер больше не существует"
+            require(values.keys.all { id ->
+                val conversion = conversions[id]
+                conversion != null &&
+                    (conversion.ownerProductId == null ||
+                        conversion.ownerProductId == productId)
+            }) {
+                "Мера не принадлежит этому продукту или больше не существует"
             }
 
             db.refDao().deleteByProduct(productId)

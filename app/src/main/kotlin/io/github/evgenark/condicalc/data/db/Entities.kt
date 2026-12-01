@@ -51,11 +51,22 @@ data class RecipeItemEntity(
 
 // Справочник конвертаций: «стакан», «ст. л.» и т.п. — сколько это граммов
 @Entity(
-    tableName = "unit_conversions")
+    tableName = "unit_conversions",
+    foreignKeys = [
+        ForeignKey(
+            entity = ProductEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["ownerProductId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("ownerProductId")]
+)
 data class UnitConversionEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
     val grams: Double,
+    val ownerProductId: Long? = null,
 )
 
 // Привязка конвертации к конкретному продукту: «стакан белка = 10 шт яиц»

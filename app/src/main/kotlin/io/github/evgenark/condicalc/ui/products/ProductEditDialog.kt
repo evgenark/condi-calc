@@ -218,8 +218,24 @@ class ProductEditDialog(private val activity: FragmentActivity) {
         val refs = Repo.getRefsForProduct(p.id)
             .associate { it.conversionId to it.quantity }
 
+        // Общие стандартные меры доступны всем продуктам.
+        // Пользовательские меры доступны только своему продукту.
+        val standardMeasureNames = setOf(
+            "стакан",
+            "столовая ложка",
+            "чайная ложка"
+        )
+
         val additionalConversions = conversions.filter { conversion ->
-            conversion.name.trim().lowercase() !in reservedMeasureNames
+            val measureName = conversion.name.trim().lowercase()
+
+            if (measureName in reservedMeasureNames) {
+                false
+            } else if (measureName in standardMeasureNames) {
+                conversion.ownerProductId == null
+            } else {
+                conversion.ownerProductId == p.id
+            }
         }
 
         for (conversion in additionalConversions) {
@@ -310,7 +326,7 @@ class ProductEditDialog(private val activity: FragmentActivity) {
 
                 activity.lifecycleScope.launch {
                     try {
-                        Repo.getOrCreateConversion(measureName)
+                        Repo.getOrCreateConversion(measureName, p.id)
                         buildConvRows(p)
                     } catch (e: Exception) {
                         toast(
