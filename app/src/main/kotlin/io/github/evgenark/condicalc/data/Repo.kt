@@ -3,7 +3,10 @@ package io.github.evgenark.condicalc.data
 import android.content.Context
 import androidx.room.withTransaction
 import io.github.evgenark.condicalc.data.db.*
+import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 
 object Repo {
     private var isInitialized = false
@@ -296,6 +299,215 @@ object Repo {
         db.recipeDao().deleteById(recipeId)
     }
     
+
+    // --- Резервное копирование ---
+
+    suspend fun createBackupData(): BackupData {
+        val db = DatabaseProvider.get(ApplicationHolder.context)
+
+        val products = db.productDao().getAll().map { product ->
+            BackupProduct(
+                name = product.name,
+                unit = product.unit,
+                packAmount = product.packAmount,
+                packPrice = product.packPrice
+            )
+        }
+
+        val archives = db.archiveDao().getAll().map { archive ->
+            val items = db.archiveDao().getItems(archive.id).map { item ->
+                BackupArchiveItem(
+                    productName = item.productName,
+                    amount = item.amount,
+                    measure = item.measure,
+                    unitLabel = item.unitLabel,
+                    grams = item.grams,
+                    cost = item.cost
+                )
+            }
+
+            BackupArchive(
+                uuid = archive.uuid,
+                name = archive.name,
+                comment = archive.comment,
+                createdAt = archive.createdAt,
+                archivedAt = archive.archivedAt,
+                totalCost = archive.totalCost,
+                items = items
+            )
+        }
+
+        return BackupData(
+            format = "condicalc-backup",
+            version = 1,
+            createdAt = System.currentTimeMillis(),
+            products = products,
+            archive = archives
+        )
+    }
+
+    suspend fun importBackupData(data: BackupData): BackupImportResult {
+        // Повторная проверка перед импортом.
+        BackupValidator.validate(data)
+
+        val db = DatabaseProvider.get(ApplicationHolder.context)
+
+        // Сначала создаём резервную копию текущих данных.
+        val currentBackup = createBackupData()
+        val backupJson = BackupJson.encode(currentBackup)
+
+        val backupFileName = withContext(Dispatchers.IO) {
+            val backupDir = File(
+                ApplicationHolder.context.filesDir,
+                "backups"
+            )
+
+            if (!backupDir.exists() && !backupDir.mkdirs()) {
+                throw IllegalStateException(
+                    "Не удалось создать папку резервных копий"
+                )
+            }
+
+            var fileName = "condicalc-before-import-${System.currentTimeMillis()}.json"
+            var backupFile = File(backupDir, fileName)
+            var counter = 2
+
+            while (backupFile.exists()) {
+                fileName = "condicalc-before-import-${System.currentTimeMillis()}-$counter.json"
+                backupFile = File(backupDir, fileName)
+                counter++
+            }
+
+            backupFile.writeText(backupJson, Charsets.UTF_8)
+            fileName
+        }
+
+        var updatedProducts = 0
+        var addedProducts = 0
+        var addedArchives = 0
+        var skippedArchives = 0
+
+        // Импортируем всё одной транзакцией.
+        db.withTransaction {
+            val productDao = db.productDao()
+            val archiveDao = db.archiveDao()
+
+            val currentProducts = productDao.getAll().toMutableList()
+
+            for (incoming in data.products) {
+                val normalizedName = incoming.name.trim().lowercase()
+
+                val sameNameProducts = currentProducts.filter {
+                    it.name.trim().lowercase() == normalizedName
+                }
+
+                // Ищем продукт с таким же названием и единицей измерения.
+                val matchingProduct = sameNameProducts.firstOrNull {
+                    it.unit == incoming.unit
+                }
+
+                if (matchingProduct != null) {
+                    // Обновляем только количество и цену.
+                    // ID, единица измерения и индивидуальные меры сохраняются.
+                    val updatedProduct = matchingProduct.copy(
+                        packAmount = incoming.packAmount,
+                        packPrice = incoming.packPrice
+                    )
+
+                    productDao.update(updatedProduct)
+
+                    val index = currentProducts.indexOfFirst {
+                        it.id == matchingProduct.id
+                    }
+
+                    if (index >= 0) {
+                        currentProducts[index] = updatedProduct
+                    }
+
+                    updatedProducts++
+                } else {
+                    // Если название свободно — используем его.
+                    // Если занято другим типом единицы — добавляем суффикс.
+                    val baseName = incoming.name.trim()
+
+                    val finalName = if (sameNameProducts.isEmpty()) {
+                        baseName
+                    } else {
+                        var candidate = "${baseName}_new"
+                        var suffix = 2
+
+                        while (currentProducts.any {
+                                it.name.trim().equals(candidate, ignoreCase = true)
+                            }
+                        ) {
+                            candidate = "${baseName}_new$suffix"
+                            suffix++
+                        }
+
+                        candidate
+                    }
+
+                    val newProduct = ProductEntity(
+                        name = finalName,
+                        unit = incoming.unit,
+                        packAmount = incoming.packAmount,
+                        packPrice = incoming.packPrice
+                    )
+
+                    val newId = productDao.insert(newProduct)
+
+                    currentProducts.add(
+                        newProduct.copy(id = newId)
+                    )
+
+                    addedProducts++
+                }
+            }
+
+            // Импортируем архивы, которых ещё нет по UUID.
+            for (incoming in data.archive) {
+                if (archiveDao.getByUuid(incoming.uuid) != null) {
+                    skippedArchives++
+                    continue
+                }
+
+                val archiveId = archiveDao.insert(
+                    ArchivedRecipeEntity(
+                        name = incoming.name,
+                        comment = incoming.comment,
+                        createdAt = incoming.createdAt,
+                        archivedAt = incoming.archivedAt,
+                        totalCost = incoming.totalCost,
+                        uuid = incoming.uuid
+                    )
+                )
+
+                val items = incoming.items.map { item ->
+                    ArchivedItemEntity(
+                        archiveId = archiveId,
+                        productName = item.productName,
+                        amount = item.amount,
+                        measure = item.measure,
+                        unitLabel = item.unitLabel,
+                        grams = item.grams,
+                        cost = item.cost
+                    )
+                }
+
+                archiveDao.insertAll(items)
+                addedArchives++
+            }
+        }
+
+        return BackupImportResult(
+            updatedProducts = updatedProducts,
+            addedProducts = addedProducts,
+            addedArchives = addedArchives,
+            skippedArchives = skippedArchives,
+            backupFileName = backupFileName
+        )
+    }
+
     // --- Архив ---
 
     suspend fun archiveRecipe(recipeId: Long, comment: String): Long? {

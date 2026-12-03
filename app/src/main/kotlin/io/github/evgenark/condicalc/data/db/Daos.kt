@@ -89,14 +89,20 @@ interface UnitConversionRefDao {
 
 @Dao
 interface ArchiveDao {
-    @Insert suspend fun insert(archive: ArchivedRecipeEntity): Long
-    @Insert suspend fun insertAll(items: List<ArchivedItemEntity>)
+    @Insert
+    suspend fun insert(archive: ArchivedRecipeEntity): Long
+
+    @Insert
+    suspend fun insertAll(items: List<ArchivedItemEntity>)
 
     @Query("SELECT * FROM archived_recipes ORDER BY archivedAt DESC")
     suspend fun getAll(): List<ArchivedRecipeEntity>
 
     @Query("SELECT * FROM archived_recipes WHERE id = :id")
     suspend fun getById(id: Long): ArchivedRecipeEntity?
+
+    @Query("SELECT * FROM archived_recipes WHERE uuid = :uuid LIMIT 1")
+    suspend fun getByUuid(uuid: String): ArchivedRecipeEntity?
 
     @Query("SELECT * FROM archived_items WHERE archiveId = :archiveId ORDER BY id ASC")
     suspend fun getItems(archiveId: Long): List<ArchivedItemEntity>

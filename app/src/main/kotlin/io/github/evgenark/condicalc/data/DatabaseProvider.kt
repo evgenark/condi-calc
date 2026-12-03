@@ -8,6 +8,7 @@ import io.github.evgenark.condicalc.data.db.MIGRATION_2_3
 import io.github.evgenark.condicalc.data.db.MIGRATION_3_4
 import io.github.evgenark.condicalc.data.db.MIGRATION_4_5
 import io.github.evgenark.condicalc.data.db.MIGRATION_5_6
+import io.github.evgenark.condicalc.data.db.MIGRATION_6_7
 
 object DatabaseProvider {
     private var _db: AppDatabase? = null
@@ -24,7 +25,8 @@ object DatabaseProvider {
                     MIGRATION_2_3,
                     MIGRATION_3_4,
                     MIGRATION_4_5,
-                    MIGRATION_5_6
+                    MIGRATION_5_6,
+                    MIGRATION_6_7
                 )
                 .build()
         }

@@ -4,6 +4,7 @@ import androidx.room.Database
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import java.util.UUID
 
 @Database(
     entities = [
@@ -15,7 +16,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ArchivedRecipeEntity::class,
         ArchivedItemEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -115,6 +116,35 @@ val MIGRATION_5_6 = object : Migration(5, 6) {
                 WHERE conversionId = unit_conversions.id
             ) = 1
             """.trimIndent()
+        )
+    }
+}
+
+val MIGRATION_6_7 = object : Migration(6, 7) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "ALTER TABLE archived_recipes ADD COLUMN uuid TEXT NOT NULL DEFAULT ''"
+        )
+
+        val cursor = db.query("SELECT id FROM archived_recipes")
+
+        cursor.use {
+            val statement = db.compileStatement(
+                "UPDATE archived_recipes SET uuid = ? WHERE id = ?"
+            )
+
+            val idIndex = it.getColumnIndexOrThrow("id")
+
+            while (it.moveToNext()) {
+                statement.clearBindings()
+                statement.bindString(1, UUID.randomUUID().toString())
+                statement.bindLong(2, it.getLong(idIndex))
+                statement.executeUpdateDelete()
+            }
+        }
+
+        db.execSQL(
+            "CREATE UNIQUE INDEX index_archived_recipes_uuid ON archived_recipes(uuid)"
         )
     }
 }

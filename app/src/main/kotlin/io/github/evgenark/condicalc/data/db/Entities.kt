@@ -1,9 +1,11 @@
 package io.github.evgenark.condicalc.data.db
 
 import androidx.room.Entity
+import androidx.room.ColumnInfo
 import androidx.room.Index
 import androidx.room.ForeignKey
 import androidx.room.PrimaryKey
+import java.util.UUID
 
 @Entity(
     tableName = "products")
@@ -98,14 +100,19 @@ data class UnitConversionRefEntity(
 // ---- Архив ----
 
 // Снимок изделия на момент архивации: живёт независимо от живых таблиц
-@Entity(tableName = "archived_recipes")
+@Entity(
+    tableName = "archived_recipes",
+    indices = [Index(value = ["uuid"], unique = true)]
+)
 data class ArchivedRecipeEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
     val comment: String = "",
-    val createdAt: Long = 0,     // когда создан оригинал
-    val archivedAt: Long,        // момент архивации
-    val totalCost: Double,       // итог на момент архивации
+    val createdAt: Long = 0,
+    val archivedAt: Long,
+    val totalCost: Double,
+    @ColumnInfo(defaultValue = "''")
+    val uuid: String = UUID.randomUUID().toString(),
 )
 
 // Строка снимка. Хранит имя продукта, а не id — архиву всё равно, что происходит с базой

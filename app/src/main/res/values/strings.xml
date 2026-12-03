@@ -4,5 +4,8 @@
     <string name="btn">Нажми меня</string>
     <string name="settings_conversions">Меры измерения (конвертации)</string>
     <string name="add_conversion">Добавить меру</string>
-</resources>
 
+    <!-- Резервное копирование -->
+    <string name="menu_export">Экспорт данных</string>
+    <string name="menu_import">Импорт данных</string>
+</resources>
