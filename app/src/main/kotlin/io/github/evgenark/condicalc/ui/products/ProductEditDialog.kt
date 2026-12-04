@@ -1,8 +1,9 @@
 package io.github.evgenark.condicalc.ui.products
 
-import android.os.Build
 import android.app.Dialog
 import android.content.Context
+import android.content.res.ColorStateList
+import android.os.Build
 import android.text.InputType
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -15,18 +16,23 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageButton
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
+import com.google.android.material.color.MaterialColors
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import io.github.evgenark.condicalc.R
+import io.github.evgenark.condicalc.data.MeasureUnit
 import io.github.evgenark.condicalc.data.Product
 import io.github.evgenark.condicalc.data.Repo
-import io.github.evgenark.condicalc.data.MeasureUnit
+import io.github.evgenark.condicalc.data.db.UnitConversionEntity
 import kotlinx.coroutines.launch
 
 class ProductEditDialog(private val activity: FragmentActivity) {
@@ -46,9 +52,11 @@ class ProductEditDialog(private val activity: FragmentActivity) {
     private lateinit var name: EditText
     private lateinit var amount: EditText
     private lateinit var price: EditText
-    private lateinit var convTitle: View
+    private lateinit var convHeader: View
+    private lateinit var convToggle: ImageButton
     private lateinit var convContainer: LinearLayout
     private lateinit var amountLayout: TextInputLayout
+    private lateinit var dialogTitle: TextView
 
     private val baseUnits = listOf(
         MeasureUnit.KG,
@@ -67,6 +75,9 @@ class ProductEditDialog(private val activity: FragmentActivity) {
         "шт", "штук", "штук."
     )
 
+    private val Int.dp: Int
+        get() = (this * activity.resources.displayMetrics.density).toInt()
+
     fun show(id: Long) {
         productId = id
         product = null
@@ -82,9 +93,26 @@ class ProductEditDialog(private val activity: FragmentActivity) {
         name = v.findViewById(R.id.editName)
         amount = v.findViewById(R.id.editPackAmount)
         price = v.findViewById(R.id.editPackPrice)
-        convTitle = v.findViewById(R.id.convTitle)
+        convHeader = v.findViewById(R.id.convHeader)
+        convToggle = v.findViewById(R.id.convToggle)
+
+        val toggleConversions = {
+            setConversionsExpanded(
+                convContainer.visibility != View.VISIBLE
+            )
+        }
+
+        convHeader.setOnClickListener {
+            toggleConversions()
+        }
+
+        convToggle.setOnClickListener {
+            toggleConversions()
+        }
+
         convContainer = v.findViewById(R.id.convContainer)
         amountLayout = v.findViewById(R.id.amountLayout)
+        dialogTitle = v.findViewById(R.id.dialogTitle)
 
         val hideKeyboard: () -> Unit = {
             val focused = dialog.currentFocus
@@ -116,6 +144,8 @@ class ProductEditDialog(private val activity: FragmentActivity) {
 
         if (productId < 0L) {
             // Создание нового продукта.
+            dialogTitle.text = "Новый продукт"
+
             selectedUnit = MeasureUnit.KG
             amountLayout.suffixText = selectedUnit.label
             amountLayout.endIconMode = TextInputLayout.END_ICON_CUSTOM
@@ -124,14 +154,14 @@ class ProductEditDialog(private val activity: FragmentActivity) {
                 showUnitPicker()
             }
 
-            convTitle.visibility = View.GONE
+            convHeader.visibility = View.GONE
             convContainer.visibility = View.GONE
         } else {
             // Редактирование существующего продукта.
-            amountLayout.endIconMode = TextInputLayout.END_ICON_NONE
+            dialogTitle.text = "Редактирование продукта"
 
-            convTitle.visibility = View.VISIBLE
-            convContainer.visibility = View.VISIBLE
+            convHeader.visibility = View.VISIBLE
+            setConversionsExpanded(true)
 
             activity.lifecycleScope.launch {
                 val loaded = Repo.getProductById(productId)
@@ -148,6 +178,8 @@ class ProductEditDialog(private val activity: FragmentActivity) {
                 amountLayout.suffixText = loaded.unit.label
                 amount.setText(formatNum(loaded.packAmount))
                 price.setText(formatNum(loaded.packPrice))
+
+                lockPrimaryMeasure()
 
                 buildConvRows(loaded)
             }
@@ -175,18 +207,76 @@ class ProductEditDialog(private val activity: FragmentActivity) {
                         WindowInsets.Type.systemBars() or
                             WindowInsets.Type.displayCutout()
                     )
+
+                    val ime = insets.getInsets(
+                        WindowInsets.Type.ime()
+                    )
+
                     view.setPadding(
                         bars.left,
                         bars.top,
                         bars.right,
-                        bars.bottom
+                        maxOf(bars.bottom, ime.bottom)
                     )
+
+                    if (insets.isVisible(WindowInsets.Type.ime())) {
+                        val scroll = v.findViewById<ScrollView>(
+                            R.id.productScroll
+                        )
+
+                        scroll.post {
+                            val focused = dialog.currentFocus
+                            if (focused != null) {
+                                focused.requestRectangleOnScreen(
+                                    android.graphics.Rect(
+                                        0,
+                                        0,
+                                        focused.width,
+                                        focused.height
+                                    ),
+                                    false
+                                )
+                            }
+                        }
+                    }
+
                     insets
                 }
             }
         }
 
         dialog.show()
+    }
+
+    private fun setConversionsExpanded(expanded: Boolean) {
+        convContainer.visibility = if (expanded) {
+            View.VISIBLE
+        } else {
+            View.GONE
+        }
+
+        convToggle.setImageResource(
+            if (expanded) {
+                R.drawable.ic_expand_less
+            } else {
+                R.drawable.ic_expand_more
+            }
+        )
+
+        convToggle.contentDescription = if (expanded) {
+            "Свернуть дополнительные меры"
+        } else {
+            "Развернуть дополнительные меры"
+        }
+    }
+
+    // Основная мера после создания продукта становится неизменяемой.
+    private fun lockPrimaryMeasure() {
+        amount.isEnabled = false
+        amount.isFocusable = false
+        amount.isFocusableInTouchMode = false
+
+        amountLayout.endIconMode = TextInputLayout.END_ICON_NONE
     }
 
     private fun showUnitPicker() {
@@ -238,58 +328,154 @@ class ProductEditDialog(private val activity: FragmentActivity) {
             }
         }
 
-        for (conversion in additionalConversions) {
-            val row = LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, 4, 0, 4)
-            }
+    for (conversion in additionalConversions) {
+        val row = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 4.dp, 0, 4.dp)
+        }
 
-            val label = TextView(activity).apply {
-                text = conversion.name
-                layoutParams = LinearLayout.LayoutParams(
-                    0,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    1f
-                )
-            }
-
-            val input = TextInputEditText(activity).apply {
-                inputType = InputType.TYPE_CLASS_NUMBER or
-                    InputType.TYPE_NUMBER_FLAG_DECIMAL
-                gravity = Gravity.END
-                hint = "Количество (${p.unit.label})"
-                layoutParams = LinearLayout.LayoutParams(
-                    0,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    1f
-                )
-            }
-
-            row.addView(label)
-            row.addView(input)
-            convContainer.addView(row)
-
-            refs[conversion.id]?.let {
-                input.setText(formatNum(it))
-            }
-
-            convRows.add(
-                ConversionRow(
-                    id = conversion.id,
-                    input = input
+        val label = TextView(activity).apply {
+            text = conversion.name
+            setTextColor(
+                MaterialColors.getColor(
+                    activity,
+                    com.google.android.material.R.attr.colorOnSurface,
+                    android.graphics.Color.BLACK
                 )
             )
-        }
-
-        val addButton = Button(activity).apply {
-            text = "Добавить меру"
-            setOnClickListener {
-                showAddMeasureDialog(p)
+            textSize = 14f
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f
+            ).apply {
+                marginEnd = 12.dp
             }
         }
 
+val inputLayout = LayoutInflater.from(activity)
+    .inflate(R.layout.item_conversion_input, row, false) as TextInputLayout
+
+val input = inputLayout.findViewById<TextInputEditText>(
+    R.id.conversionInput
+)
+
+        row.addView(label)
+        row.addView(inputLayout)
+
+        val actionSlot = FrameLayout(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                40.dp,
+                40.dp
+            ).apply {
+                marginStart = 4.dp
+            }
+        }
+
+        if (conversion.ownerProductId == p.id) {
+            val deleteButton = ImageButton(activity).apply {
+                setImageResource(R.drawable.ic_delete_outline)
+                imageTintList = ColorStateList.valueOf(
+                    MaterialColors.getColor(
+                        activity,
+                        com.google.android.material.R.attr.colorOnSurfaceVariant,
+                        android.graphics.Color.GRAY
+                    )
+                )
+
+                contentDescription = "Удалить меру"
+                background = null
+
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+
+                setPadding(8.dp, 8.dp, 8.dp, 8.dp)
+
+                setOnClickListener {
+                    deleteConversion(p, conversion)
+                }
+            }
+
+            actionSlot.addView(deleteButton)
+        }
+
+        row.addView(actionSlot)
+
+        convContainer.addView(row)
+
+        refs[conversion.id]?.let {
+            input.setText(formatNum(it))
+        }
+
+        convRows.add(
+            ConversionRow(
+                id = conversion.id,
+                input = input
+            )
+        )
+    }
+
+    val addButton = com.google.android.material.button.MaterialButton(
+        activity,
+        null,
+        com.google.android.material.R.attr.materialButtonOutlinedStyle
+    ).apply {
+        text = "Добавить меру"
+        setIconResource(android.R.drawable.ic_input_add)
+        iconGravity = com.google.android.material.button.MaterialButton.ICON_GRAVITY_TEXT_START
+        setOnClickListener {
+            showAddMeasureDialog(p)
+        }
+    }
+
         convContainer.addView(addButton)
+    }
+
+    private fun deleteConversion(
+        p: Product,
+        conversion: UnitConversionEntity
+    ) {
+        activity.lifecycleScope.launch {
+            try {
+                val isUsed = Repo.isConversionUsedInRecipes(
+                    productId = p.id,
+                    measureName = conversion.name
+                )
+
+                val deleteAction = {
+                    activity.lifecycleScope.launch {
+                        try {
+                            Repo.deleteConversion(conversion)
+                            buildConvRows(p)
+                            toast("Мера удалена")
+                        } catch (e: Exception) {
+                            toast(e.message ?: "Не удалось удалить меру")
+                        }
+                    }
+                }
+
+                if (isUsed) {
+                    MaterialAlertDialogBuilder(activity)
+                        .setTitle("Удалить меру?")
+                        .setMessage(
+                            "Эта мера используется в рецептах. " +
+                                "Она исчезнет из списка, но старые рецепты сохранят её."
+                        )
+                        .setNegativeButton("Отмена", null)
+                        .setPositiveButton("Удалить") { _, _ ->
+                            deleteAction()
+                        }
+                        .show()
+                } else {
+                    deleteAction()
+                }
+            } catch (e: Exception) {
+                toast(e.message ?: "Не удалось проверить использование меры")
+            }
+        }
     }
 
     private fun showAddMeasureDialog(p: Product) {
@@ -354,10 +540,21 @@ class ProductEditDialog(private val activity: FragmentActivity) {
             return
         }
 
-        val packAmount = parseNumber(amount.text.toString())
-        if (packAmount == null || packAmount <= 0.0) {
-            toast("Количество в упаковке должно быть больше нуля")
-            return
+        // При редактировании берём количество из сохранённого продукта.
+        // При создании проверяем введённое пользователем значение.
+        val currentProduct = product
+
+        val packAmount = if (currentProduct == null) {
+            val parsed = parseNumber(amount.text.toString())
+
+            if (parsed == null || parsed <= 0.0) {
+                toast("Количество в упаковке должно быть больше нуля")
+                return
+            }
+
+            parsed
+        } else {
+            currentProduct.packAmount
         }
 
         val packPrice = parseNumber(price.text.toString())
@@ -366,7 +563,7 @@ class ProductEditDialog(private val activity: FragmentActivity) {
             return
         }
 
-        val refs = if (product != null) {
+        val refs = if (currentProduct != null) {
             collectRefs() ?: return
         } else {
             emptyMap()
@@ -374,7 +571,7 @@ class ProductEditDialog(private val activity: FragmentActivity) {
 
         activity.lifecycleScope.launch {
             try {
-                if (product == null) {
+                if (currentProduct == null) {
                     val newId = Repo.saveProduct(
                         Product(
                             name = nameStr,
@@ -392,20 +589,21 @@ class ProductEditDialog(private val activity: FragmentActivity) {
                         )
 
                     product = loaded
-                    amountLayout.endIconMode = TextInputLayout.END_ICON_NONE
-                    amountLayout.suffixText = loaded.unit.label
+                    selectedUnit = loaded.unit
 
-                    convTitle.visibility = View.VISIBLE
-                    convContainer.visibility = View.VISIBLE
+                    amountLayout.suffixText = loaded.unit.label
+                    lockPrimaryMeasure()
+
+                    dialogTitle.text = "Редактирование продукта"
+
+                    convHeader.visibility = View.VISIBLE
+                    setConversionsExpanded(true)
 
                     buildConvRows(loaded)
                     toast("Продукт создан. Теперь можно настроить дополнительные меры")
                 } else {
-                    val current = product!!
-
-                    val updated = current.copy(
+                    val updated = currentProduct.copy(
                         name = nameStr,
-                        packAmount = packAmount,
                         packPrice = packPrice
                     )
 

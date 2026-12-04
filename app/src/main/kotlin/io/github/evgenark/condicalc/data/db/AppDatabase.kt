@@ -16,7 +16,7 @@ import java.util.UUID
         ArchivedRecipeEntity::class,
         ArchivedItemEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -145,6 +145,15 @@ val MIGRATION_6_7 = object : Migration(6, 7) {
 
         db.execSQL(
             "CREATE UNIQUE INDEX index_archived_recipes_uuid ON archived_recipes(uuid)"
+        )
+    }
+}
+
+val MIGRATION_7_8 = object : Migration(7, 8) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "ALTER TABLE unit_conversions " +
+                "ADD COLUMN isDeleted INTEGER NOT NULL DEFAULT 0"
         )
     }
 }

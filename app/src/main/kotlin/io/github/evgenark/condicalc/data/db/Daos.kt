@@ -63,6 +63,18 @@ interface UnitConversionDao {
 
     @Query("SELECT * FROM unit_conversions WHERE name = :name LIMIT 1")
     suspend fun getByName(name: String): UnitConversionEntity?
+    @Query("""
+        SELECT EXISTS(
+            SELECT 1
+            FROM recipe_items
+            WHERE productId = :productId
+              AND measure = :measureName
+        )
+    """)
+    suspend fun isUsedInRecipes(
+        productId: Long,
+        measureName: String
+    ): Boolean
 }
 
 @Dao

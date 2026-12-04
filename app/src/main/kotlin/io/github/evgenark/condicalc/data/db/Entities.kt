@@ -69,6 +69,7 @@ data class UnitConversionEntity(
     val name: String,
     val grams: Double,
     val ownerProductId: Long? = null,
+    val isDeleted: Boolean = false,
 )
 
 // Привязка конвертации к конкретному продукту: «стакан белка = 10 шт яиц»

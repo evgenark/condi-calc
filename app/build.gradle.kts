@@ -1,4 +1,3 @@
-
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -41,5 +40,7 @@ dependencies {
 
     // Lifecycle (lifecycleScope для корутин в активити)
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+    
+    // JSON (экспорт и импорт резервных копий)
+    implementation("com.google.code.gson:gson:2.13.2")
 }
-

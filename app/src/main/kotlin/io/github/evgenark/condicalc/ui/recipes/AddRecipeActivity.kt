@@ -555,6 +555,8 @@ class AddRecipeActivity : AppCompatActivity() {
         )
 
         conversions.forEach { conv ->
+            if(conv.isDeleted) return@forEach
+
             val name = conv.name.trim()
             val normalizedName = name.lowercase()
 

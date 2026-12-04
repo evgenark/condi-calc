@@ -685,22 +685,28 @@ object Repo {
     suspend fun deleteConversion(conversion: UnitConversionEntity) {
         val db = DatabaseProvider.get(ApplicationHolder.context)
 
-        val protectedNames = setOf(
-            "стакан",
-            "столовая ложка",
-            "чайная ложка"
-        )
-
-        require(
-            conversion.ownerProductId != null ||
-                conversion.name.trim().lowercase() !in protectedNames
-        ) {
-            "Стандартную меру удалять нельзя"
-        }
+        val productId = conversion.ownerProductId
+            ?: throw IllegalArgumentException(
+                "Стандартную меру удалять нельзя"
+            )
 
         db.withTransaction {
-            db.refDao().deleteByConversion(conversion.id)
-            db.conversionDao().delete(conversion)
+            val isUsed = db.conversionDao().isUsedInRecipes(
+                productId = productId,
+                measureName = conversion.name
+            )
+
+            if (isUsed) {
+                // Мера используется в рецептах — скрываем её,
+                // но сохраняем запись и привязки для расчётов.
+                db.conversionDao().update(
+                    conversion.copy(isDeleted = true)
+                )
+            } else {
+                // Мера нигде не используется — удаляем полностью.
+                db.refDao().deleteByConversion(conversion.id)
+                db.conversionDao().delete(conversion)
+            }
         }
     }
 
@@ -727,24 +733,38 @@ object Repo {
             require(values.keys.all { id ->
                 val conversion = conversions[id]
                 conversion != null &&
+                    !conversion.isDeleted &&
                     (conversion.ownerProductId == null ||
                         conversion.ownerProductId == productId)
             }) {
                 "Мера не принадлежит этому продукту или больше не существует"
             }
 
+            // Сохраняем привязки удалённых мер.
+            val deletedConversionIds = conversions.values
+                .filter {
+                    it.ownerProductId == productId && it.isDeleted
+                }
+                .map { it.id }
+                .toSet()
+
+            val preservedRefs = db.refDao()
+                .getByProduct(productId)
+                .filter { it.conversionId in deletedConversionIds }
+
+            // Удаляем остальные привязки.
             db.refDao().deleteByProduct(productId)
 
-            if (values.isNotEmpty()) {
-                db.refDao().insertAll(
-                    values.map { (conversionId, quantity) ->
-                        UnitConversionRefEntity(
-                            conversionId = conversionId,
-                            productId = productId,
-                            quantity = quantity
-                        )
-                    }
+            val refsToSave = preservedRefs + values.map { (conversionId, quantity) ->
+                UnitConversionRefEntity(
+                    conversionId = conversionId,
+                    productId = productId,
+                    quantity = quantity
                 )
+            }
+
+            if (refsToSave.isNotEmpty()) {
+                db.refDao().insertAll(refsToSave)
             }
         }
     }
@@ -769,5 +789,13 @@ object Repo {
             packAmount = p.packAmount,
             packPrice = p.packPrice
         )
+    }
+
+    suspend fun isConversionUsedInRecipes(
+        productId: Long,
+        measureName: String
+    ): Boolean {
+        val db = DatabaseProvider.get(ApplicationHolder.context)
+        return db.conversionDao().isUsedInRecipes(productId, measureName)
     }
 }
