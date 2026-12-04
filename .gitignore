@@ -1,4 +1,5 @@
-cal.properties
+# Локальные настройки Android SDK
+local.properties
 
 # Gradle
 .gradle/
